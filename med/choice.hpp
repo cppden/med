@@ -175,14 +175,6 @@ struct choice_enc : choice_if
 		}
 		else
 		{
-			//tag of this IE isn't in header
-			if constexpr (!explicit_meta_in<mi, typename TO::header_type>())
-			{
-				using tag_t = get_info_t<meta::list_first_t<mi>>;
-				tag_t const tag{};
-				//TODO: how to not modify?
-				const_cast<TO&>(to).header().set_tag(tag.get());
-			}
 			med::encode(encoder, to.header());
 			//skip 1st TAG meta-info as it's encoded in header
 			sl::ie_encode<type_context<IE_CHOICE, meta::list_rest_t<mi>>>(encoder, to.template as<IE>());
@@ -212,7 +204,7 @@ struct choice_dec
 	static constexpr void apply(TO& to, HEADER const& header, DECODER& decoder, DEPS&... deps)
 	{
 		CODEC_TRACE("CASE[%s] %s", name<IE>(), class_name<IE>());
-		auto& ie = static_cast<IE&>(to.template ref<get_field_type_t<IE>>());
+		auto& ie = static_cast<IE&>(to.template ref<get_field_type_t<IE>, true>());
 		//skip 1st TAG meta-info as it's decoded in header
 		using mi = meta::produce_info_t<DECODER, IE>;
 		if constexpr (AContainer<IE>)
@@ -319,18 +311,25 @@ public:
 	constexpr std::size_t calc_length(auto& enc) const
 		{ return meta::for_if<ies_types>(this->header().is_set(), sl::choice_len<TYPE_CTX>{}, *this, enc); }
 
-	template <class T> constexpr T& ref()
+	template <class T, bool decode_mode = false> constexpr T& ref()
 	{
 		//TODO: how to prevent a copy when callee-side re-uses reference by mistake?
 		static_assert(!std::is_const_v<T>, "REFERENCE IS NOT FOR ACCESSING AS CONST");
 		using type = meta::find_t<ies_types, sl::field_at<T>>;
-		static_assert(!std::is_void<type>(), "NO SUCH TYPE IN CHOICE");
+		static_assert(!std::is_void_v<type>, "NO SUCH TYPE IN CHOICE");
 		constexpr auto idx = choice::template index<T>();
 		auto* ie = reinterpret_cast<type*>(&m_storage);
 		if (idx != index())
 		{
-			m_index = idx;
 			new (&m_storage) type{};
+			m_index = idx;
+		}
+		// Same arm can stay selected after header().clear(); sync the message-type tag for encode/build.
+		if constexpr (!choice::plain_header && !decode_mode)
+		{
+			using tag_type = get_meta_tag_t<get_meta_info_t<type>>;
+			static_assert(!std::is_void_v<tag_type>);
+			this->header().set_tag(tag_type{}.get());
 		}
 		return *ie;
 	}
